@@ -16,7 +16,7 @@ import type { Track } from "@/lib/catalog";
 import { EMOTION_INFO } from "@/lib/emotion/taxonomy";
 import type { EmotionProfile } from "@/lib/emotion/types";
 
-import { LofiScene } from "./LofiScene";
+import { GardenScene } from "./garden/GardenScene";
 
 export const ROOM_LABEL = "Your check-in playlist";
 
@@ -190,7 +190,6 @@ function Stage({ profile, all }: { profile: EmotionProfile; all: RoomItem[] }) {
   const inRoom = player.sourceLabel === ROOM_LABEL && Boolean(player.track);
   const track = player.track;
   const reason = track ? all.find((i) => i.track.id === track.id)?.reason : null;
-  const playing = player.status === "playing";
   const tracks = all.map((i) => i.track);
 
   useEffect(() => {
@@ -241,7 +240,7 @@ function Stage({ profile, all }: { profile: EmotionProfile; all: RoomItem[] }) {
       )}
     >
       <div className={cn("relative overflow-hidden bg-black", isFull ? "min-h-0 flex-1" : "aspect-video")}>
-        <LofiScene mood={profile.primaryEmotion} bpm={track?.bpm ?? null} playing={playing} className="absolute inset-0 h-full w-full" />
+        <GardenScene mood={profile.primaryEmotion} className="absolute inset-0 h-full w-full" />
 
         {/* Stream-style overlays */}
         <div className="pointer-events-none absolute left-3 top-3 flex items-center gap-2 rounded-full bg-black/45 py-1 pl-1.5 pr-3 text-[12px] text-white/85 backdrop-blur-sm">
@@ -260,14 +259,14 @@ function Stage({ profile, all }: { profile: EmotionProfile; all: RoomItem[] }) {
           <button
             type="button"
             onClick={() => player.playTracks(tracks, 0, ROOM_LABEL)}
-            className="group absolute inset-0 flex items-end justify-center pb-6 sm:pb-8"
+            className="group absolute bottom-3 left-3 sm:bottom-4 sm:left-4"
             aria-label="Play your playlist"
           >
-            <span className="flex items-center gap-3 rounded-full bg-black/50 py-2 pl-2 pr-5 text-[15px] font-semibold text-white backdrop-blur-sm transition group-hover:bg-black/65">
-              <span className="play-fab h-10 w-10">
-                <Play size={17} fill="currentColor" className="ml-0.5" />
+            <span className="flex items-center gap-3 rounded-full bg-black/50 p-1.5 text-[15px] font-semibold text-white backdrop-blur-sm transition group-hover:bg-black/65 sm:py-2 sm:pl-2 sm:pr-5">
+              <span className="play-fab h-9 w-9 sm:h-10 sm:w-10">
+                <Play size={16} fill="currentColor" className="ml-0.5" />
               </span>
-              {track ? "Play your check-in playlist" : "Press play to start the room"}
+              <span className="hidden sm:inline">{track ? "Play your check-in playlist" : "Press play to start the room"}</span>
             </span>
           </button>
         )}
