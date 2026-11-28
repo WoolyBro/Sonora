@@ -1,0 +1,1115 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Moonlit Meadow</title>
+<meta name="description" content="A seamless, looping moonlit meadow: full moon, drifting clouds, treeline, swaying grass and fireflies.">
+<style>
+  :root {
+    --panel-bg: rgba(11, 19, 43, 0.74);
+    --panel-line: rgba(255, 255, 255, 0.12);
+    --panel-text: #dfe7f5;
+    --panel-muted: #9aa8c4;
+    --accent: #d9ed92;
+  }
+  html, body {
+    margin: 0;
+    width: 100%;
+    height: 100%;
+    overflow: hidden;
+    background: #0b132b;
+  }
+  canvas {
+    position: fixed;
+    inset: 0;
+    width: 100vw;
+    height: 100vh;
+    display: block;
+  }
+  #panel {
+    position: fixed;
+    top: 16px;
+    right: 16px;
+    width: min(300px, calc(100vw - 32px));
+    box-sizing: border-box;
+    padding: 14px 16px 12px;
+    border: 1px solid var(--panel-line);
+    border-radius: 14px;
+    background: var(--panel-bg);
+    -webkit-backdrop-filter: blur(14px);
+    backdrop-filter: blur(14px);
+    color: var(--panel-text);
+    font: 12px/1.4 ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif;
+    box-shadow: 0 18px 50px -18px rgba(0, 0, 0, 0.7);
+  }
+  #panel[hidden] { display: none; }
+  #panel header {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    margin-bottom: 10px;
+  }
+  #panel header strong { font-size: 13px; font-weight: 600; letter-spacing: 0.01em; }
+  #panel kbd {
+    padding: 1px 6px;
+    border: 1px solid var(--panel-line);
+    border-radius: 5px;
+    font: 11px ui-monospace, SFMono-Regular, Menlo, monospace;
+    color: var(--panel-muted);
+  }
+  .field { display: block; margin: 10px 0 0; }
+  .field .top { display: flex; justify-content: space-between; color: var(--panel-muted); }
+  .field output { font-variant-numeric: tabular-nums; color: var(--panel-text); }
+  .field input[type="range"] { width: 100%; margin: 6px 0 0; accent-color: var(--accent); }
+  .ends { display: flex; justify-content: space-between; color: var(--panel-muted); font-size: 11px; }
+  .row { display: flex; gap: 6px; margin-top: 12px; }
+  #panel button {
+    flex: 1;
+    min-height: 32px;
+    padding: 6px 8px;
+    border: 1px solid var(--panel-line);
+    border-radius: 8px;
+    background: rgba(255, 255, 255, 0.06);
+    color: var(--panel-text);
+    font: inherit;
+    cursor: pointer;
+  }
+  #panel button:hover { background: rgba(255, 255, 255, 0.12); }
+  #panel button[aria-pressed="true"] { border-color: var(--accent); color: var(--accent); }
+  #panel .hint { margin: 10px 0 0; color: var(--panel-muted); font-size: 11px; }
+  #panel code { font: 10.5px ui-monospace, SFMono-Regular, Menlo, monospace; color: var(--panel-text); word-break: break-all; }
+</style>
+</head>
+<body>
+<canvas id="scene" role="img" aria-label="A moonlit meadow at night: a full moon behind drifting clouds, a dark treeline, tall grass swaying in the wind and fireflies glowing."></canvas>
+
+<div id="panel" hidden role="dialog" aria-label="Scene controls">
+  <header><strong>Moonlit Meadow</strong><span><kbd>H</kbd> hide</span></header>
+
+  <label class="field">
+    <span class="top"><span>Firefly density</span><output id="out-fireflies"></output></span>
+    <input id="fireflies" type="range" min="0" max="1" step="0.01">
+  </label>
+  <label class="field">
+    <span class="top"><span>Wind speed</span><output id="out-wind"></output></span>
+    <input id="wind" type="range" min="0" max="2.5" step="0.01">
+  </label>
+  <label class="field">
+    <span class="top"><span>Moon glow</span><output id="out-glow"></output></span>
+    <input id="glow" type="range" min="0" max="2" step="0.01">
+  </label>
+  <label class="field">
+    <span class="top"><span>Mood tint</span><output id="out-tint"></output></span>
+    <input id="tint" type="range" min="0" max="1" step="0.01">
+    <span class="ends"><span>Calm / Peaceful</span><span>Brighter / First Light</span></span>
+  </label>
+
+  <div class="row">
+    <button type="button" data-preset="calm">Calm / Peaceful</button>
+    <button type="button" data-preset="first">First Light</button>
+  </div>
+  <div class="row">
+    <button type="button" id="reset">Reset</button>
+    <button type="button" id="copy">Copy URL</button>
+  </div>
+  <p class="hint">Saved in this browser. Embed or record with:<br><code id="url-hint"></code></p>
+</div>
+
+<script>
+(() => {
+  "use strict";
+
+  /* ════════════════════════════ Maths & noise ════════════════════════════ */
+
+  const TAU = Math.PI * 2;
+  const clamp = (v, a = 0, b = 1) => (v < a ? a : v > b ? b : v);
+  const lerp = (a, b, t) => a + (b - a) * t;
+  const smoothstep = (a, b, v) => {
+    const t = clamp((v - a) / (b - a));
+    return t * t * (3 - 2 * t);
+  };
+  const fade = (t) => t * t * t * (t * (t * 6 - 15) + 10);
+
+  function hash(x, y, z) {
+    let h = Math.imul(x | 0, 0x27d4eb2d) ^ Math.imul(y | 0, 0x165667b1) ^ Math.imul(z | 0, 0x6c8e9cf5);
+    h = Math.imul(h ^ (h >>> 15), 0x2c1b3c6d);
+    h = Math.imul(h ^ (h >>> 12), 0x297a2d39);
+    h ^= h >>> 15;
+    return (h >>> 0) / 4294967296;
+  }
+
+  /** Smooth 3D value noise (quintic), 0–1. */
+  function noise3(x, y, z) {
+    const xi = Math.floor(x), yi = Math.floor(y), zi = Math.floor(z);
+    const u = fade(x - xi), v = fade(y - yi), w = fade(z - zi);
+    const a = lerp(lerp(hash(xi, yi, zi), hash(xi + 1, yi, zi), u), lerp(hash(xi, yi + 1, zi), hash(xi + 1, yi + 1, zi), u), v);
+    const b = lerp(lerp(hash(xi, yi, zi + 1), hash(xi + 1, yi, zi + 1), u), lerp(hash(xi, yi + 1, zi + 1), hash(xi + 1, yi + 1, zi + 1), u), v);
+    return lerp(a, b, w);
+  }
+
+  /** 2D value noise that tiles horizontally with integer period p (for seamless cloud strips). */
+  function noise2Tile(x, y, p, seed) {
+    const xi = Math.floor(x), yi = Math.floor(y);
+    const u = fade(x - xi), v = fade(y - yi);
+    const x0 = ((xi % p) + p) % p, x1 = (x0 + 1) % p;
+    return lerp(lerp(hash(x0, yi, seed), hash(x1, yi, seed), u), lerp(hash(x0, yi + 1, seed), hash(x1, yi + 1, seed), u), v);
+  }
+  function fbm2Tile(x, y, p, octaves, seed) {
+    let sum = 0, amp = 0.5, norm = 0, f = 1;
+    for (let i = 0; i < octaves; i++) {
+      sum += amp * noise2Tile(x * f, y * f, p * f, seed + i * 17);
+      norm += amp;
+      amp *= 0.5;
+      f *= 2;
+    }
+    return sum / norm;
+  }
+  function noise1(x, seed) {
+    const xi = Math.floor(x);
+    return lerp(hash(xi, seed, 7), hash(xi + 1, seed, 7), fade(x - xi));
+  }
+  function fbm1(x, octaves, seed) {
+    let sum = 0, amp = 0.5, norm = 0, f = 1;
+    for (let i = 0; i < octaves; i++) {
+      sum += amp * noise1(x * f, seed + i * 31);
+      norm += amp;
+      amp *= 0.5;
+      f *= 2;
+    }
+    return sum / norm;
+  }
+  function seeded(seed) {
+    let a = seed | 0;
+    return () => {
+      a = (a + 0x6d2b79f5) | 0;
+      let t = Math.imul(a ^ (a >>> 15), 1 | a);
+      t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+      return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+    };
+  }
+
+  /* ════════════════════════════ Colour & mood ════════════════════════════ */
+
+  const hexRgb = (h) => {
+    const n = parseInt(h.slice(1), 16);
+    return [(n >> 16) & 255, (n >> 8) & 255, n & 255];
+  };
+  const mixRgb = (a, b, t) => [lerp(a[0], b[0], t), lerp(a[1], b[1], t), lerp(a[2], b[2], t)];
+  const css = (c, a = 1) => `rgba(${c[0] | 0},${c[1] | 0},${c[2] | 0},${a})`;
+
+  // Two moods; the tint slider blends between them.
+  const MOODS = {
+    calm: {
+      skyTop: "#0b132b", skyBottom: "#1c2541", horizon: "#3a4f7a", horizonAlpha: 0.32,
+      moon: "#f3f0e6", moonGlow: "#bcd0ff", rim: "#a9c4e8",
+      hills: "#13222c", tree: "#0d1821", ground: "#08121a", groundFar: "#15273a", mist: "#7f95bd",
+      grassDark: "#040a10", grassLit: "#36566a", cloudLit: "#c6d2ea", cloudDark: "#26304d", flower: "#dce6f6", stars: 1,
+    },
+    first: {
+      skyTop: "#1d2b57", skyBottom: "#5a6496", horizon: "#f2b38c", horizonAlpha: 0.78,
+      moon: "#fdf8f0", moonGlow: "#ffe2c6", rim: "#f0cfb4",
+      hills: "#2b3447", tree: "#151e2b", ground: "#111b23", groundFar: "#3d3f58", mist: "#cfaca9",
+      grassDark: "#0a1419", grassLit: "#6c826f", cloudLit: "#ffd9c6", cloudDark: "#4e4a70", flower: "#fff2e8", stars: 0.12,
+    },
+  };
+  function palette(t) {
+    const p = {};
+    for (const k of Object.keys(MOODS.calm)) {
+      const a = MOODS.calm[k], b = MOODS.first[k];
+      p[k] = typeof a === "number" ? lerp(a, b, t) : mixRgb(hexRgb(a), hexRgb(b), t);
+    }
+    return p;
+  }
+
+  /* ════════════════════════════ Settings ════════════════════════════ */
+
+  const DEFAULTS = { fireflies: 0.45, wind: 1, glow: 1, tint: 0 };
+  const STORE = "moonlit-meadow:settings";
+  const settings = { ...DEFAULTS };
+  try {
+    Object.assign(settings, JSON.parse(localStorage.getItem(STORE) || "{}"));
+  } catch (_) { /* storage unavailable: defaults */ }
+  const params = new URLSearchParams(location.search);
+  for (const k of Object.keys(DEFAULTS)) {
+    if (params.has(k)) {
+      const v = Number(params.get(k));
+      if (Number.isFinite(v)) settings[k] = v;
+    }
+  }
+  if (params.get("mood") === "first") settings.tint = 1;
+  if (params.get("mood") === "calm") settings.tint = 0;
+  settings.fireflies = clamp(settings.fireflies);
+  settings.wind = clamp(settings.wind, 0, 2.5);
+  settings.glow = clamp(settings.glow, 0, 2);
+  settings.tint = clamp(settings.tint);
+  const save = () => {
+    try { localStorage.setItem(STORE, JSON.stringify(settings)); } catch (_) { /* ignore */ }
+  };
+
+  const reducedMotion = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+  const MOTION = reducedMotion ? 0.35 : 1;
+
+  /* ════════════════════════════ Canvas ════════════════════════════ */
+
+  const canvas = document.getElementById("scene");
+  const ctx = canvas.getContext("2d", { alpha: false });
+  let W = 0, H = 0, DPR = 1, horizon = 0;
+  let moon = { x: 0, y: 0, r: 0 };
+  const MARGIN = 90; // extra width on parallax layers so the gentle camera drift never shows an edge
+
+  function layer(wCss, hCss) {
+    const c = document.createElement("canvas");
+    c.width = Math.max(1, Math.ceil(wCss * DPR));
+    c.height = Math.max(1, Math.ceil(hCss * DPR));
+    const x = c.getContext("2d");
+    x.setTransform(DPR, 0, 0, DPR, 0, 0);
+    return { c, x };
+  }
+
+  const L = {}; // pre-rendered layers and generated data
+
+  /* ─────────── Clouds & mist: generated once as density maps, recoloured on mood change ─────────── */
+
+  function genStrip(tw, th, period, cover, softness, seed, stretch, band) {
+    const dens = new Float32Array(tw * th);
+    const lit = new Float32Array(tw * th);
+    for (let y = 0; y < th; y++) {
+      const v = y / th;
+      const env = band(v);
+      for (let x = 0; x < tw; x++) {
+        const nx = (x / tw) * period;
+        const ny = (y / tw) * period * stretch;
+        const n = fbm2Tile(nx, ny, period, 6, seed);
+        const d = smoothstep(cover, cover + softness, n) * env;
+        dens[y * tw + x] = d;
+      }
+    }
+    // Light from above: thin edges and tops brighter, thick bellies darker.
+    for (let y = 0; y < th; y++) {
+      for (let x = 0; x < tw; x++) {
+        const i = y * tw + x;
+        const above = y > 3 ? dens[i - tw * 4] : 0;
+        lit[i] = clamp(0.9 - dens[i] * 0.55 + (dens[i] - above) * 0.9 - (y / th) * 0.25);
+      }
+    }
+    const c = document.createElement("canvas");
+    c.width = tw;
+    c.height = th;
+    return { tw, th, dens, lit, c, x: c.getContext("2d") };
+  }
+  function colourStrip(s, dark, light, opacity) {
+    const img = s.x.createImageData(s.tw, s.th);
+    const d = img.data;
+    for (let i = 0; i < s.dens.length; i++) {
+      const l = s.lit[i];
+      d[i * 4] = lerp(dark[0], light[0], l);
+      d[i * 4 + 1] = lerp(dark[1], light[1], l);
+      d[i * 4 + 2] = lerp(dark[2], light[2], l);
+      d[i * 4 + 3] = s.dens[i] * opacity * 255;
+    }
+    s.x.putImageData(img, 0, 0);
+  }
+
+  // Three cloud planes (far → near), each drifting at its own ultra-slow parallax rate.
+  const CLOUDS = [
+    { strip: null, gen: [640, 150, 5, 0.5, 0.3, 11, 2.4], y: 0.03, h: 0.24, w: 1.5, speed: 0.05, par: 0.05, alpha: 0.5 },
+    { strip: null, gen: [640, 150, 6, 0.53, 0.28, 23, 2.2], y: 0.1, h: 0.22, w: 1.25, speed: 0.09, par: 0.09, alpha: 0.62 },
+    { strip: null, gen: [512, 120, 4, 0.56, 0.26, 37, 2.6], y: 0.27, h: 0.17, w: 1.05, speed: 0.15, par: 0.15, alpha: 0.48 },
+  ];
+  const cloudBand = (v) => smoothstep(0, 0.35, v) * smoothstep(1, 0.5, v);
+  for (const cl of CLOUDS) cl.strip = genStrip(...cl.gen, cloudBand);
+  const MIST = genStrip(512, 64, 4, 0.38, 0.4, 51, 3, (v) => smoothstep(0, 0.5, v) * smoothstep(1, 0.5, v));
+
+  /* ─────────── Static layers ─────────── */
+
+  function buildSky(p) {
+    const s = layer(W, H);
+    const g = s.x.createLinearGradient(0, 0, 0, horizon);
+    g.addColorStop(0, css(p.skyTop));
+    g.addColorStop(1, css(p.skyBottom));
+    s.x.fillStyle = g;
+    s.x.fillRect(0, 0, W, H);
+    // Warm/cool glow along the horizon.
+    const hz = s.x.createLinearGradient(0, horizon - H * 0.32, 0, horizon + 4);
+    hz.addColorStop(0, css(p.horizon, 0));
+    hz.addColorStop(1, css(p.horizon, p.horizonAlpha));
+    s.x.fillStyle = hz;
+    s.x.fillRect(0, 0, W, horizon + 4);
+    // Faint stars, fading toward the horizon and the moon.
+    const r = seeded(5);
+    const n = Math.round((W * H) / 2600);
+    for (let i = 0; i < n; i++) {
+      const x = r() * W, y = Math.pow(r(), 1.5) * horizon * 0.9;
+      const dm = Math.hypot(x - moon.x, y - moon.y) / (moon.r * 7);
+      const a = (0.12 + r() * 0.45) * (1 - y / horizon) * clamp(dm) * p.stars;
+      if (a < 0.02) continue;
+      s.x.fillStyle = `rgba(232,240,255,${a})`;
+      s.x.beginPath();
+      s.x.arc(x, y, r() < 0.06 ? 1.15 : 0.45 + r() * 0.45, 0, TAU);
+      s.x.fill();
+    }
+    L.sky = s.c;
+    L.twinkle = Array.from({ length: 28 }, () => ({ x: r() * W, y: Math.pow(r(), 1.7) * horizon * 0.8, f: 0.4 + r() * 0.9, ph: r() * TAU }));
+  }
+
+  function buildMoon(p) {
+    const R = moon.r;
+    const size = Math.ceil((R * 2 + 4) * DPR);
+    const c = document.createElement("canvas");
+    c.width = c.height = size;
+    const x = c.getContext("2d");
+    const img = x.createImageData(size, size);
+    const d = img.data;
+    const cR = (R * DPR);
+    const cx = size / 2, cy = size / 2;
+    for (let j = 0; j < size; j++) {
+      for (let i = 0; i < size; i++) {
+        const dx = (i + 0.5 - cx) / cR, dy = (j + 0.5 - cy) / cR;
+        const rr = dx * dx + dy * dy;
+        const edge = clamp((1 - Math.sqrt(rr)) * cR + 0.5);
+        if (edge <= 0) continue;
+        const nz = Math.sqrt(Math.max(0, 1 - rr));
+        // Limb darkening + soft maria + fine regolith speckle.
+        const limb = 0.72 + 0.28 * Math.pow(nz, 0.6);
+        const m = noise3(dx * 1.6 + 3, dy * 1.6 + 7, 1.7) * 0.7 + noise3(dx * 3.8, dy * 3.8, 9.1) * 0.3;
+        const maria = smoothstep(0.46, 0.78, m) * 0.11;
+        const speck = (noise3(dx * 16, dy * 16, 4.2) - 0.5) * 0.035;
+        const b = clamp(limb * (1 - maria) + speck, 0, 1.05);
+        const k = (j * size + i) * 4;
+        d[k] = Math.min(255, p.moon[0] * b);
+        d[k + 1] = Math.min(255, p.moon[1] * b);
+        d[k + 2] = Math.min(255, p.moon[2] * b);
+        d[k + 3] = edge * 255;
+      }
+    }
+    x.putImageData(img, 0, 0);
+    L.moon = c;
+  }
+
+  /** Organic treeline silhouette with silver rim light where it faces the moon. */
+  function buildLand(p) {
+    const w = W + MARGIN * 2;
+    const r = seeded(17);
+    const step = 2;
+    const toMoon = (x, y) => {
+      const dx = moon.x + MARGIN - x, dy = moon.y - y;
+      const l = Math.hypot(dx, dy) || 1;
+      return [dx / l, dy / l];
+    };
+    const rimLine = (s, prof, strength, blur) => {
+      s.x.save();
+      s.x.lineCap = "round";
+      s.x.shadowColor = css(p.rim, 0.9);
+      s.x.shadowBlur = blur;
+      const buckets = [[], [], [], [], []];
+      for (let i = 1; i < prof.length - 1; i++) {
+        const x = i * step, y = prof[i];
+        const dy = (prof[i + 1] - prof[i - 1]) / (2 * step);
+        const nl = Math.hypot(dy, 1);
+        const nx = dy / nl, ny = -1 / nl;
+        const [mx, my] = toMoon(x, y);
+        const facing = smoothstep(0.8, 0.995, nx * mx + ny * my);
+        if (facing < 0.05) continue;
+        buckets[Math.min(4, Math.floor(facing * 5))].push(i);
+      }
+      buckets.forEach((idx, b) => {
+        if (!idx.length) return;
+        s.x.strokeStyle = css(p.rim, strength * (0.25 + b * 0.19));
+        s.x.lineWidth = 1.3;
+        s.x.beginPath();
+        for (const i of idx) {
+          s.x.moveTo((i - 0.5) * step, prof[i] + 0.7);
+          s.x.lineTo((i + 0.5) * step, prof[i + 1] + 0.7);
+        }
+        s.x.stroke();
+      });
+      s.x.restore();
+    };
+
+    // Rolling far hills, softened by moonlit haze.
+    const hills = layer(w, H);
+    const hp = [];
+    for (let i = 0; i * step <= w + step; i++) {
+      const x = i * step;
+      hp.push(horizon - H * (0.012 + 0.075 * Math.pow(fbm1(x / (W * 0.28), 5, 3), 1.6)) - H * 0.02 * Math.sin((x / W) * 2.4 + 0.6));
+    }
+    hills.x.fillStyle = css(mixRgb(p.hills, p.mist, 0.2));
+    hills.x.beginPath();
+    hills.x.moveTo(0, H);
+    hp.forEach((y, i) => hills.x.lineTo(i * step, y));
+    hills.x.lineTo(w, H);
+    hills.x.fill();
+    rimLine(hills, hp, 0.1, 6);
+    L.hills = hills.c;
+
+    // Treeline: lobed crowns, a few tall poplars, low hedges between.
+    const land = layer(w, H);
+    const base = horizon + H * 0.012;
+    const prof = new Float32Array(Math.ceil(w / step) + 2).fill(base);
+    const scale = clamp(H / 900, 0.6, 1.6);
+    // Each tree is a cluster of overlapping leaf masses (no single domes or spikes).
+    let cx = -20;
+    while (cx < w + 40) {
+      const kind = r();
+      const tall = kind < 0.12;
+      const spread = (tall ? lerp(12, 18, r()) : lerp(18, 42, r())) * scale;
+      const height = (tall ? lerp(0.06, 0.088, r()) : lerp(0.03, 0.072, r())) * H;
+      const blobs = [];
+      const count = tall ? 6 : 5 + Math.floor(r() * 5);
+      for (let k = 0; k < count; k++) {
+        const t = k / (count - 1);
+        const br = tall ? spread * lerp(1, 0.55, t) * lerp(0.8, 1.1, r()) : spread * lerp(0.42, 0.7, r());
+        const bx = cx + (tall ? (r() - 0.5) * spread * 0.5 : (r() - 0.5) * spread * 1.5);
+        const by = base - (tall ? lerp(height * 0.25, height - br * 0.6, t) : lerp(height * 0.35, height - br * 0.7, Math.pow(r(), 0.7)));
+        blobs.push([bx, by, br]);
+      }
+      const lobeSeed = Math.floor(r() * 1000);
+      for (const [bx, by, br] of blobs) {
+        for (let x = Math.max(0, bx - br); x <= bx + br; x += step) {
+          const u = (x - bx) / br;
+          const leafy = (fbm1(x / (5 * scale), 3, lobeSeed) - 0.5) * br * 0.32;
+          const top = by - br * Math.sqrt(Math.max(0, 1 - u * u)) - leafy * Math.sqrt(Math.max(0, 1 - u * u));
+          const i = Math.round(x / step);
+          if (top < prof[i]) prof[i] = top;
+        }
+      }
+      cx += spread * lerp(1.1, 2.1, r()) + (r() < 0.14 ? spread * 3 : 0);
+    }
+    for (let i = 0; i < prof.length; i++) {
+      const x = i * step;
+      const hedge = base - H * (0.006 + 0.012 * fbm1(x / 40, 3, 91));
+      prof[i] = Math.min(prof[i], hedge) - (fbm1(x / 3.2, 2, 77) - 0.5) * 2.2 * scale;
+    }
+
+    // Meadow ground under the trees.
+    const g = land.x.createLinearGradient(0, base - 4, 0, H);
+    g.addColorStop(0, css(p.groundFar));
+    g.addColorStop(0.18, css(mixRgb(p.groundFar, p.ground, 0.6)));
+    g.addColorStop(1, css(p.ground));
+    land.x.fillStyle = g;
+    land.x.fillRect(0, base - 4, w, H);
+    // Moonlight sheen across the meadow.
+    const sheen = land.x.createRadialGradient(moon.x + MARGIN, base + H * 0.05, 0, moon.x + MARGIN, base + H * 0.05, W * 0.55);
+    sheen.addColorStop(0, css(p.rim, 0.1));
+    sheen.addColorStop(1, css(p.rim, 0));
+    land.x.fillStyle = sheen;
+    land.x.fillRect(0, base - 4, w, H);
+
+    land.x.fillStyle = css(p.tree);
+    land.x.beginPath();
+    land.x.moveTo(0, base + 6);
+    for (let i = 0; i < prof.length; i++) land.x.lineTo(i * step, prof[i]);
+    land.x.lineTo(w, base + 6);
+    land.x.closePath();
+    land.x.fill();
+    // Soft light catching the upper leaves, then the crisp rim.
+    land.x.save();
+    land.x.clip();
+    land.x.strokeStyle = css(p.rim, 0.035);
+    land.x.lineWidth = 9;
+    land.x.shadowColor = css(p.rim, 0.25);
+    land.x.shadowBlur = 10;
+    land.x.beginPath();
+    for (let i = 0; i < prof.length; i++) land.x.lineTo(i * step, prof[i] + 3);
+    land.x.stroke();
+    land.x.restore();
+    rimLine(land, Array.from(prof), 0.6, 3);
+    L.land = land.c;
+  }
+
+  /* ─────────── Grass & wildflowers ─────────── */
+
+  function buildGrass(p) {
+    const r = seeded(29);
+    const span = W + MARGIN * 2;
+    const rows = [
+      { par: 0.5, density: 1 / 2.4, y0: horizon + H * 0.014, y1: horizon + H * 0.085, h0: 0.01, h1: 0.03, w0: 0.6, w1: 1.1, haze: 0.42, flowers: 0 },
+      { par: 0.78, density: 1 / 3, y0: horizon + H * 0.08, y1: H * 0.95, h0: 0.035, h1: 0.1, w0: 0.9, w1: 1.9, haze: 0.18, flowers: 1 / 260 },
+      { par: 1.12, density: 1 / 4.2, y0: H * 1.0, y1: H * 1.05, h0: 0.15, h1: 0.36, w0: 1.6, w1: 3.4, haze: 0, flowers: 1 / 85 },
+    ];
+    L.rows = rows.map((row) => {
+      const n = Math.round(span * row.density);
+      const blades = [];
+      for (let i = 0; i < n; i++) {
+        const y = lerp(row.y0, row.y1, Math.pow(r(), 0.8));
+        const persp = lerp(0.45, 1, (y - row.y0) / Math.max(1, row.y1 - row.y0));
+        blades.push({
+          x: r() * span - MARGIN,
+          y,
+          h: lerp(row.h0, row.h1, Math.pow(r(), 0.7)) * H * persp,
+          w: lerp(row.w0, row.w1, r()) * clamp(H / 900, 0.7, 1.5),
+          lean: (r() - 0.5) * 0.45,
+          flex: lerp(0.7, 1.25, r()),
+          ph: r() * TAU,
+          b: Math.floor(r() * 4),
+        });
+      }
+      blades.sort((a, b) => a.y - b.y);
+      const flowers = [];
+      const nf = Math.round(span * row.flowers);
+      for (let i = 0; i < nf; i++) {
+        const y = lerp(row.y0, row.y1, r());
+        flowers.push({ x: r() * span - MARGIN, y, h: lerp(row.h0 * 1.1, row.h1 * 1.05, r()) * H, lean: (r() - 0.5) * 0.3, ph: r() * TAU, flex: lerp(0.8, 1.2, r()), s: lerp(1.8, 3, r()) * (row.par > 1 ? 1.35 : 0.6), n: 5 + Math.floor(r() * 4) });
+      }
+      // One vertical gradient per tone: dark base rising into moonlit tips.
+      const top = row.y0 - row.h1 * H;
+      const grads = [0, 1, 2, 3].map((b) => {
+        const g = ctx.createLinearGradient(0, row.y1, 0, top);
+        const dark = mixRgb(p.grassDark, p.mist, row.haze);
+        const lit = mixRgb(mixRgb(p.grassLit, p.rim, 0.12 * b), p.mist, row.haze * 0.7);
+        g.addColorStop(0, css(mixRgb(dark, [0, 0, 0], 0.2)));
+        g.addColorStop(0.55, css(mixRgb(dark, lit, 0.25 + b * 0.08)));
+        g.addColorStop(1, css(mixRgb(dark, lit, 0.75 + b * 0.08)));
+        return g;
+      });
+      return { ...row, blades, flowers, grads, stem: css(mixRgb(p.grassDark, p.grassLit, 0.5 - row.haze * 0.2)), petal: p.flower };
+    });
+  }
+
+  /* ─────────── Fireflies ─────────── */
+
+  function sprite(size, stops) {
+    const s = Math.ceil(size * DPR);
+    const c = document.createElement("canvas");
+    c.width = c.height = s;
+    const x = c.getContext("2d");
+    const g = x.createRadialGradient(s / 2, s / 2, 0, s / 2, s / 2, s / 2);
+    for (const [o, col] of stops) g.addColorStop(o, col);
+    x.fillStyle = g;
+    x.fillRect(0, 0, s, s);
+    return c;
+  }
+  function bokeh(size, rgb) {
+    const s = Math.ceil(size * DPR);
+    const c = document.createElement("canvas");
+    c.width = c.height = s;
+    const x = c.getContext("2d");
+    const r = s / 2;
+    // A lens disc: flat body, slightly brighter rim, feathered edge, faint outer bloom.
+    const bloom = x.createRadialGradient(r, r, 0, r, r, r);
+    bloom.addColorStop(0, css(rgb, 0.22));
+    bloom.addColorStop(0.42, css(rgb, 0.12));
+    bloom.addColorStop(1, css(rgb, 0));
+    x.fillStyle = bloom;
+    x.fillRect(0, 0, s, s);
+    const disc = x.createRadialGradient(r, r, 0, r, r, r * 0.46);
+    disc.addColorStop(0, css(rgb, 0.42));
+    disc.addColorStop(0.82, css(rgb, 0.5));
+    disc.addColorStop(0.93, css(rgb, 0.68));
+    disc.addColorStop(1, css(rgb, 0));
+    x.fillStyle = disc;
+    x.beginPath();
+    x.arc(r, r, r * 0.46, 0, TAU);
+    x.fill();
+    return c;
+  }
+  const WARM = [hexRgb("#d9ed92"), hexRgb("#f4d35e")];
+  function buildSprites() {
+    L.spr = {
+      bg: WARM.map((c) => sprite(12, [[0, "rgba(255,255,236,1)"], [0.14, css(c, 0.85)], [0.4, css(c, 0.22)], [1, css(c, 0)]])),
+      mid: WARM.map((c) => sprite(78, [[0, "rgba(255,253,230,1)"], [0.05, "rgba(255,250,215,0.95)"], [0.1, css(c, 0.75)], [0.24, css(c, 0.26)], [0.5, css(c, 0.08)], [1, css(c, 0)]])),
+      fg: WARM.map((c) => bokeh(96, c)),
+    };
+  }
+
+  const MAX_FLIES = 64;
+  const LAYERS = {
+    bg: { speed: 7, par: 0.4, scale: [0.7, 1.1], noise: 0.006 },
+    mid: { speed: 16, par: 0.75, scale: [0.6, 1.05], noise: 0.004 },
+    fg: { speed: 26, par: 1.25, scale: [0.55, 1.1], noise: 0.0028 },
+  };
+  const flies = [];
+  function bandFor(kind) {
+    if (kind === "bg") return [horizon - H * 0.035, horizon + H * 0.09];
+    if (kind === "mid") return [horizon + H * 0.03, H * 0.93];
+    return [horizon + H * 0.02, H * 1.02];
+  }
+  function seedFlies() {
+    const r = seeded(43);
+    flies.length = 0;
+    for (let i = 0; i < MAX_FLIES; i++) {
+      // Interleave layers so any density keeps the 40 / 40 / 20 split.
+      const kind = i % 5 === 4 ? "fg" : i % 5 < 2 ? "bg" : "mid";
+      const [y0, y1] = bandFor(kind);
+      const cfg = LAYERS[kind];
+      flies.push({
+        kind,
+        x: r() * W,
+        y: lerp(y0, y1, r()),
+        vx: 0, vy: 0, jx: 0, jy: 0,
+        seed: r() * 100,
+        period: lerp(3.2, 7.5, r()),
+        on: lerp(0.5, 0.74, r()),
+        ph: r(),
+        scale: lerp(cfg.scale[0], cfg.scale[1], r()),
+        col: r() < 0.55 ? 0 : 1,
+        act: 0,
+      });
+    }
+  }
+
+  /* ─────────── Grain & vignette ─────────── */
+
+  function buildGrain() {
+    L.grain = Array.from({ length: 4 }, (_, k) => {
+      const n = 192;
+      const c = document.createElement("canvas");
+      c.width = c.height = n;
+      const x = c.getContext("2d");
+      const img = x.createImageData(n, n);
+      const r = seeded(100 + k);
+      for (let i = 0; i < n * n; i++) {
+        const v = 128 + (r() + r() + r() - 1.5) * 90;
+        img.data[i * 4] = img.data[i * 4 + 1] = img.data[i * 4 + 2] = v;
+        img.data[i * 4 + 3] = 255;
+      }
+      x.putImageData(img, 0, 0);
+      return ctx.createPattern(c, "repeat");
+    });
+  }
+  function buildVignette() {
+    const s = layer(W, H);
+    const g = s.x.createRadialGradient(W * 0.55, H * 0.42, Math.min(W, H) * 0.35, W * 0.5, H * 0.5, Math.hypot(W, H) * 0.62);
+    g.addColorStop(0, "rgba(0,0,0,0)");
+    g.addColorStop(1, "rgba(0,0,0,0.55)");
+    s.x.fillStyle = g;
+    s.x.fillRect(0, 0, W, H);
+    L.vignette = s.c;
+  }
+
+  /* ─────────── Build / rebuild ─────────── */
+
+  let P = palette(settings.tint);
+  function recolour() {
+    P = palette(settings.tint);
+    for (const cl of CLOUDS) colourStrip(cl.strip, P.cloudDark, P.cloudLit, 1);
+    colourStrip(MIST, mixRgb(P.mist, P.skyBottom, 0.4), P.mist, 1);
+    buildSky(P);
+    buildMoon(P);
+    buildLand(P);
+    buildGrass(P);
+  }
+  function resize() {
+    W = window.innerWidth;
+    H = window.innerHeight;
+    DPR = Math.min(window.devicePixelRatio || 1, 2);
+    const cap = 3.6e6; // keep 4K displays smooth
+    if (W * H * DPR * DPR > cap) DPR = Math.sqrt(cap / (W * H));
+    canvas.width = Math.round(W * DPR);
+    canvas.height = Math.round(H * DPR);
+    const portrait = H > W;
+    horizon = H * (portrait ? 0.62 : 0.655);
+    moon = { x: W * (portrait ? 0.66 : 0.71), y: H * (portrait ? 0.17 : 0.205), r: clamp(Math.min(W, H) * 0.058, 22, 96) };
+    const gS = moon.r * 8;
+    L.glint = layer(gS, gS);
+    L.glintSize = gS;
+    buildSprites();
+    buildGrain();
+    buildVignette();
+    recolour();
+    if (!flies.length) seedFlies();
+    else for (const f of flies) {
+      const [y0, y1] = bandFor(f.kind);
+      f.x = clamp(f.x, -40, W + 40);
+      f.y = clamp(f.y, y0, y1);
+    }
+  }
+
+  /* ════════════════════════════ Animation ════════════════════════════ */
+
+  // Smoothed controls, so slider moves glide instead of snapping.
+  const live = { wind: settings.wind, glow: settings.glow, density: settings.fireflies };
+  let simT = 0, windPhase = 0, gustPhase = 0, cloudPos = 0;
+  let last = performance.now(), dtS = 1 / 60;
+  let fadeSnap = null, fadeT = 0;
+
+  /** Horizontal bend of a stem at world x: two travelling waves plus rolling gusts. */
+  function windAt(x) {
+    const k = 0.0042;
+    const wave = Math.sin(x * k - windPhase * 1.15) * 0.55 + Math.sin(x * k * 2.3 - windPhase * 1.9 + 1.7) * 0.25 + Math.sin(x * k * 0.37 - windPhase * 0.6 + 4.1) * 0.2;
+    const g = noise1(x * 0.0017 - gustPhase, 5);
+    const gust = g * g * (3 - 2 * g);
+    return live.wind * (0.05 * wave * (0.45 + gust) + 0.1 * gust + 0.02);
+  }
+
+  function drawClouds(c) {
+    for (const cl of CLOUDS) {
+      const dw = W * cl.w, dh = H * cl.h, y = H * cl.y;
+      const off = (((cloudPos * cl.speed * 60 + cam * cl.par) % dw) + dw) % dw;
+      c.globalAlpha = cl.alpha;
+      for (let x = -off; x < W; x += dw) c.drawImage(cl.strip.c, x, y, dw + 1, dh);
+    }
+    c.globalAlpha = 1;
+  }
+
+  let cam = 0;
+  function frame(now) {
+    requestAnimationFrame(frame);
+    const raw = clamp((now - last) / 1000, 0, 0.1);
+    last = now;
+    render(raw);
+  }
+
+  function render(raw) {
+    dtS += (raw - dtS) * 0.12; // delta-time smoothing
+    const dt = dtS * MOTION;
+    simT += dt;
+
+    const ease = 1 - Math.exp(-dt * 2.2);
+    live.wind += (settings.wind - live.wind) * ease;
+    live.glow += (settings.glow - live.glow) * ease;
+    live.density += (settings.fireflies - live.density) * ease;
+
+    // Phases are integrated (never t × speed), so changing speed never jumps the motion.
+    windPhase += dt * (0.55 + live.wind * 0.75);
+    gustPhase += dt * 0.12 * (0.4 + live.wind);
+    cloudPos += dt * (0.7 + 0.3 * live.wind);
+    cam = Math.sin((simT / 95) * TAU) * 9 + Math.sin((simT / 41) * TAU + 1.3) * 3.5;
+
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    ctx.globalCompositeOperation = "source-over";
+    ctx.drawImage(L.sky, 0, 0);
+    ctx.setTransform(DPR, 0, 0, DPR, 0, 0);
+
+    // Twinkling stars.
+    if (P.stars > 0.05) {
+      for (const s of L.twinkle) {
+        const a = (0.25 + 0.3 * Math.sin(simT * s.f + s.ph)) * P.stars;
+        if (a <= 0) continue;
+        ctx.fillStyle = `rgba(236,243,255,${a})`;
+        ctx.fillRect(s.x, s.y, 1.2, 1.2);
+      }
+    }
+
+    // Moon: wide atmospheric halo, mid glow, tight corona, then the disc.
+    const mx = moon.x + cam * 0.02, my = moon.y, R = moon.r;
+    const breathe = 1 + 0.03 * Math.sin((simT / 23) * TAU);
+    const gl = live.glow * breathe;
+    ctx.globalCompositeOperation = "lighter";
+    for (const [rad, a] of [[R * 11, 0.1], [R * 4.5, 0.16], [R * 1.9, 0.3]]) {
+      const g = ctx.createRadialGradient(mx, my, R * 0.9, mx, my, rad);
+      g.addColorStop(0, css(P.moonGlow, a * gl));
+      g.addColorStop(0.35, css(P.moonGlow, a * gl * 0.35));
+      g.addColorStop(1, css(P.moonGlow, 0));
+      ctx.fillStyle = g;
+      ctx.fillRect(mx - rad, my - rad, rad * 2, rad * 2);
+    }
+    ctx.globalCompositeOperation = "source-over";
+    ctx.drawImage(L.moon, mx - R - 2, my - R - 2, R * 2 + 4, R * 2 + 4);
+
+    // Clouds, and a silver lining wherever they pass near the moon.
+    drawClouds(ctx);
+    const gS = L.glintSize, gx = L.glint.x;
+    gx.setTransform(1, 0, 0, 1, 0, 0);
+    gx.globalCompositeOperation = "source-over";
+    gx.clearRect(0, 0, L.glint.c.width, L.glint.c.height);
+    gx.setTransform(DPR, 0, 0, DPR, -(mx - gS / 2) * DPR, -(my - gS / 2) * DPR);
+    drawClouds(gx);
+    gx.setTransform(DPR, 0, 0, DPR, 0, 0);
+    gx.globalCompositeOperation = "source-in";
+    const lg = gx.createRadialGradient(gS / 2, gS / 2, R * 0.6, gS / 2, gS / 2, gS / 2);
+    lg.addColorStop(0, css(P.moonGlow, 1));
+    lg.addColorStop(0.3, css(P.moonGlow, 0.45));
+    lg.addColorStop(1, css(P.moonGlow, 0));
+    gx.fillStyle = lg;
+    gx.fillRect(0, 0, gS, gS);
+    ctx.globalCompositeOperation = "lighter";
+    ctx.globalAlpha = clamp(0.55 * live.glow, 0, 1);
+    ctx.drawImage(L.glint.c, mx - gS / 2, my - gS / 2, gS, gS);
+    ctx.globalAlpha = 1;
+    ctx.globalCompositeOperation = "source-over";
+
+    // Far hills, haze, treeline.
+    ctx.drawImage(L.hills, -MARGIN + cam * 0.18, 0, W + MARGIN * 2, H);
+    const drawMist = (y, h, speed, alpha, par) => {
+      const dw = W * 1.3;
+      const off = (((cloudPos * speed * 60 + cam * par) % dw) + dw) % dw;
+      ctx.globalAlpha = alpha;
+      for (let x = -off; x < W; x += dw) ctx.drawImage(MIST.c, x, y, dw + 1, h);
+      ctx.globalAlpha = 1;
+    };
+    drawMist(horizon - H * 0.07, H * 0.12, 0.12, 0.42, 0.2);
+    ctx.drawImage(L.land, -MARGIN + cam * 0.32, 0, W + MARGIN * 2, H);
+    drawMist(horizon - H * 0.005, H * 0.11, 0.2, 0.26, 0.4);
+
+    // Fireflies are drawn per layer, interleaved with the grass rows.
+    const want = Math.round(lerp(10, MAX_FLIES, live.density));
+    updateFlies(dt, want);
+    drawFlies("bg");
+    drawRow(L.rows[0]);
+    drawRow(L.rows[1]);
+    drawRow(L.rows[2]);
+    // Glow spills over the tall foreground blades, as real bloom does.
+    drawFlies("mid");
+    drawFlies("fg");
+
+    // Grade: vignette and animated film grain (also breaks up gradient banding).
+    ctx.drawImage(L.vignette, 0, 0, W, H);
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    const grain = L.grain[Math.floor(simT * 24) % 4];
+    ctx.globalCompositeOperation = "overlay";
+    ctx.globalAlpha = 0.085;
+    ctx.translate((simT * 997) % 192, (simT * 613) % 192);
+    ctx.fillStyle = grain;
+    ctx.fillRect(-192, -192, canvas.width + 192, canvas.height + 192);
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    ctx.globalAlpha = 1;
+    ctx.globalCompositeOperation = "source-over";
+
+    // Cross-fade after a mood preset.
+    if (fadeSnap) {
+      fadeT -= raw / 0.9;
+      if (fadeT <= 0) fadeSnap = null;
+      else {
+        ctx.globalAlpha = fadeT * fadeT * (3 - 2 * fadeT);
+        ctx.drawImage(fadeSnap, 0, 0);
+        ctx.globalAlpha = 1;
+      }
+    }
+  }
+
+  function drawRow(row) {
+    const shift = cam * row.par;
+    const buckets = [new Path2D(), new Path2D(), new Path2D(), new Path2D()];
+    for (const b of row.blades) {
+      const x = b.x + shift;
+      if (x < -60 || x > W + 60) continue;
+      const bend = windAt(b.x) * b.flex + Math.sin(windPhase * 2.7 + b.ph) * 0.018 * live.wind;
+      const s = b.lean + bend;
+      const tipX = x + s * b.h;
+      const tipY = b.y - b.h * (1 - 0.18 * Math.min(1, s * s * 2));
+      const cx = x + (b.lean * 0.25 + bend * 0.5) * b.h;
+      const cy = b.y - b.h * 0.55;
+      const p = buckets[b.b];
+      p.moveTo(x - b.w, b.y);
+      p.quadraticCurveTo(cx - b.w * 0.45, cy, tipX, tipY);
+      p.quadraticCurveTo(cx + b.w * 0.45, cy, x + b.w, b.y);
+      p.closePath();
+    }
+    buckets.forEach((p, i) => {
+      ctx.fillStyle = row.grads[i];
+      ctx.fill(p);
+    });
+
+    // Wildflowers: thin stems with small moonlit umbels that ride the same wind.
+    if (!row.flowers.length) return;
+    ctx.strokeStyle = row.stem;
+    ctx.lineWidth = row.par > 1 ? 1.2 : 0.8;
+    const heads = [];
+    ctx.beginPath();
+    for (const f of row.flowers) {
+      const x = f.x + shift;
+      if (x < -40 || x > W + 40) continue;
+      const bend = windAt(f.x) * f.flex * 0.9 + Math.sin(windPhase * 2.2 + f.ph) * 0.014 * live.wind;
+      const s = f.lean + bend;
+      const hx = x + s * f.h, hy = f.y - f.h * (1 - 0.15 * Math.min(1, s * s * 2));
+      ctx.moveTo(x, f.y);
+      ctx.quadraticCurveTo(x + (f.lean * 0.2 + bend * 0.5) * f.h, f.y - f.h * 0.55, hx, hy);
+      heads.push([hx, hy, f]);
+    }
+    ctx.stroke();
+    for (const [hx, hy, f] of heads) {
+      // A small domed umbel: florets fanning out on short rays, lit from above.
+      ctx.strokeStyle = row.stem;
+      ctx.lineWidth = 0.6;
+      ctx.beginPath();
+      for (let k = 0; k < f.n; k++) {
+        const a = Math.PI + (k / (f.n - 1)) * Math.PI;
+        ctx.moveTo(hx, hy + f.s * 0.9);
+        ctx.lineTo(hx + Math.cos(a) * f.s * 1.5, hy + Math.sin(a) * f.s * 0.7);
+      }
+      ctx.stroke();
+      for (let k = 0; k < f.n; k++) {
+        const a = Math.PI + (k / (f.n - 1)) * Math.PI;
+        const fx = hx + Math.cos(a) * f.s * 1.5, fy = hy + Math.sin(a) * f.s * 0.7;
+        ctx.fillStyle = css(row.petal, 0.28 + 0.2 * (0.5 - 0.5 * Math.cos(a)) + 0.1 * Math.sin(k + f.ph));
+        ctx.beginPath();
+        ctx.arc(fx, fy, f.s * 0.5, 0, TAU);
+        ctx.fill();
+      }
+    }
+  }
+
+  function updateFlies(dt, want) {
+    const z = simT * 0.045;
+    for (let i = 0; i < flies.length; i++) {
+      const f = flies[i];
+      f.act += ((i < want ? 1 : 0) - f.act) * (1 - Math.exp(-dt * 0.7));
+      if (f.act < 0.002 && i >= want) continue;
+      const cfg = LAYERS[f.kind];
+      const s = cfg.noise;
+      // Curl of a slowly evolving noise field: smooth, swirling, divergence-free flight.
+      const e = 1.5;
+      const psi = (x, y) => noise3(x * s, y * s, z + f.seed);
+      const dpdx = (psi(f.x + e, f.y) - psi(f.x - e, f.y)) / (2 * e);
+      const dpdy = (psi(f.x, f.y + e) - psi(f.x, f.y - e)) / (2 * e);
+      const len = Math.hypot(dpdx, dpdy) || 1;
+      let tx = (dpdy / len) * cfg.speed * f.scale;
+      let ty = (-dpdx / len) * cfg.speed * f.scale * 0.6;
+      // Brownian jitter (an Ornstein–Uhlenbeck process, so it stays smooth).
+      const k = Math.exp(-dt * 1.8);
+      f.jx = f.jx * k + (Math.random() - 0.5) * cfg.speed * 2.2 * Math.sqrt(dt);
+      f.jy = f.jy * k + (Math.random() - 0.5) * cfg.speed * 1.6 * Math.sqrt(dt);
+      tx += f.jx;
+      ty += f.jy;
+      // Gentle steering keeps each layer in its band: no teleports, no resets.
+      const [y0, y1] = bandFor(f.kind);
+      if (f.y < y0) ty += (y0 - f.y) * 0.6;
+      if (f.y > y1) ty -= (f.y - y1) * 0.6;
+      if (f.x < -30) tx += (-30 - f.x) * 0.5;
+      if (f.x > W + 30) tx -= (f.x - W - 30) * 0.5;
+      const a = 1 - Math.exp(-dt * 1.1);
+      f.vx += (tx - f.vx) * a;
+      f.vy += (ty - f.vy) * a;
+      f.x += f.vx * dt;
+      f.y += f.vy * dt;
+    }
+  }
+
+  /** Breathing glow: slow rise, warm hold, slow fade, dark rest. Continuous in value and slope. */
+  function glowOf(f) {
+    const p = (((simT / f.period + f.ph) % 1) + 1) % 1;
+    if (p > f.on) return 0;
+    const s = Math.sin((p / f.on) * Math.PI);
+    return s * s * (0.92 + 0.08 * Math.sin(simT * 6.3 + f.seed));
+  }
+
+  function drawFlies(kind) {
+    const spr = L.spr[kind];
+    const par = LAYERS[kind].par;
+    ctx.globalCompositeOperation = "lighter";
+    for (const f of flies) {
+      if (f.kind !== kind || f.act < 0.01) continue;
+      const g = glowOf(f) * f.act;
+      if (g < 0.01) continue;
+      const img = spr[f.col];
+      const size = (kind === "bg" ? 12 : kind === "mid" ? 78 : 96) * f.scale * (kind === "fg" ? 0.9 + 0.2 * g : 0.8 + 0.3 * g);
+      const x = f.x + cam * par, y = f.y;
+      ctx.globalAlpha = clamp(g * (kind === "bg" ? 0.9 : kind === "mid" ? 1 : 0.8));
+      ctx.drawImage(img, x - size / 2, y - size / 2, size, size);
+    }
+    ctx.globalAlpha = 1;
+    ctx.globalCompositeOperation = "source-over";
+  }
+
+  /* ════════════════════════════ Controls ════════════════════════════ */
+
+  const panel = document.getElementById("panel");
+  const inputs = ["fireflies", "wind", "glow", "tint"].map((id) => document.getElementById(id));
+  const fmt = {
+    fireflies: (v) => `${Math.round(lerp(10, MAX_FLIES, v))}`,
+    wind: (v) => `${v.toFixed(2)}×`,
+    glow: (v) => `${v.toFixed(2)}×`,
+    tint: (v) => (v < 0.05 ? "Calm" : v > 0.95 ? "First light" : `${Math.round(v * 100)}%`),
+  };
+  const urlHint = document.getElementById("url-hint");
+  function shareUrl() {
+    const q = new URLSearchParams({
+      fireflies: settings.fireflies.toFixed(2),
+      wind: settings.wind.toFixed(2),
+      glow: settings.glow.toFixed(2),
+      tint: settings.tint.toFixed(2),
+    });
+    return `${location.origin}${location.pathname}?${q}`;
+  }
+  function syncUi() {
+    for (const el of inputs) {
+      el.value = settings[el.id];
+      document.getElementById(`out-${el.id}`).textContent = fmt[el.id](settings[el.id]);
+    }
+    document.querySelector('[data-preset="calm"]').setAttribute("aria-pressed", String(settings.tint < 0.05));
+    document.querySelector('[data-preset="first"]').setAttribute("aria-pressed", String(settings.tint > 0.95));
+    urlHint.textContent = shareUrl();
+  }
+
+  let recolourQueued = false;
+  function queueRecolour() {
+    if (recolourQueued) return;
+    recolourQueued = true;
+    requestAnimationFrame(() => {
+      recolourQueued = false;
+      recolour();
+    });
+  }
+  function snapshot() {
+    const c = document.createElement("canvas");
+    c.width = canvas.width;
+    c.height = canvas.height;
+    c.getContext("2d").drawImage(canvas, 0, 0);
+    fadeSnap = c;
+    fadeT = 1;
+  }
+
+  for (const el of inputs) {
+    el.addEventListener("input", () => {
+      settings[el.id] = Number(el.value);
+      if (el.id === "tint") queueRecolour();
+      syncUi();
+      save();
+    });
+  }
+  panel.querySelectorAll("[data-preset]").forEach((b) =>
+    b.addEventListener("click", () => {
+      snapshot();
+      settings.tint = b.dataset.preset === "first" ? 1 : 0;
+      if (b.dataset.preset === "first") {
+        settings.glow = Math.min(settings.glow, 0.8);
+      }
+      recolour();
+      syncUi();
+      save();
+    }),
+  );
+  document.getElementById("reset").addEventListener("click", () => {
+    snapshot();
+    Object.assign(settings, DEFAULTS);
+    recolour();
+    syncUi();
+    save();
+  });
+  document.getElementById("copy").addEventListener("click", async (e) => {
+    try {
+      await navigator.clipboard.writeText(shareUrl());
+      e.currentTarget.textContent = "Copied";
+      setTimeout(() => (e.target.textContent = "Copy URL"), 1400);
+    } catch (_) {
+      urlHint.focus?.();
+    }
+  });
+  window.addEventListener("keydown", (e) => {
+    if (e.metaKey || e.ctrlKey || e.altKey) return;
+    if (e.key === "h" || e.key === "H") {
+      panel.hidden = !panel.hidden;
+      e.preventDefault();
+    } else if (e.key === "Escape" && !panel.hidden) {
+      panel.hidden = true;
+    }
+  });
+  if (params.get("panel") === "1") panel.hidden = false;
+
+  let resizeTimer = 0;
+  window.addEventListener("resize", () => {
+    clearTimeout(resizeTimer);
+    resizeTimer = setTimeout(resize, 120);
+  });
+
+  // ?debug=1 exposes a benchmark: renders n frames at 60 fps timing and returns ms per frame.
+  if (params.get("debug") === "1") {
+    window.meadowBench = (n = 120) => {
+      const t0 = performance.now();
+      for (let i = 0; i < n; i++) render(1 / 60);
+      return +((performance.now() - t0) / n).toFixed(2);
+    };
+  }
+
+  resize();
+  syncUi();
+  requestAnimationFrame((t) => {
+    last = t;
+    requestAnimationFrame(frame);
+  });
+})();
+</script>
+</body>
+</html>
