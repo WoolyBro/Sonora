@@ -1,20 +1,16 @@
 "use client";
 
-import { Play, RotateCcw, SlidersHorizontal } from "lucide-react";
 import { useCallback, useEffect, useMemo, useState } from "react";
 
-import { Reveal, Stagger, StaggerItem } from "@/components/motion/Reveal";
-import { usePlayer } from "@/components/player/PlayerProvider";
-import { TrackCard } from "@/components/music/TrackItems";
-import { btn, chipState, cn } from "@/components/ui/styles";
+import { ListeningRoom, type Chip, type RoomGroup } from "@/components/room/ListeningRoom";
 import { useLibrary } from "@/hooks/useLibrary";
 import { catalog, getTrack, type Track } from "@/lib/catalog";
-import { EMOTION_INFO } from "@/lib/emotion/taxonomy";
+import { AnalysisError, analyzeFeeling } from "@/lib/emotion/client";
+import { EMOTION_INFO, type Emotion } from "@/lib/emotion/taxonomy";
 import type { EmotionProfile } from "@/lib/emotion/types";
 import { library } from "@/lib/library/store";
 import { recommend, type ShiftDirection } from "@/lib/recommendations/engine";
-
-import { MoodOrb } from "./MoodPicker";
+import { blendProfile, describeRefinement, parseRefinement, type VocalChoice } from "@/lib/recommendations/refine";
 
 interface Item {
   track: Track;
@@ -30,54 +26,24 @@ interface Groups {
 
 const collectionTitles = new Map(catalog.collections.map((c) => [c.id, c.title]));
 
-function Rail({ title, subtitle, items, label, action }: { title: string; subtitle: string; items: Item[]; label: string; action?: React.ReactNode }) {
-  const player = usePlayer();
-  const tracks = items.map((i) => i.track);
-  return (
-    <section aria-label={title} className="mt-14 first:mt-0">
-      <div className="mb-5 flex flex-wrap items-end justify-between gap-4">
-        <Reveal y={14}>
-          <h2 className="font-display text-3xl sm:text-4xl">{title}</h2>
-          <p className="mt-1.5 text-muted">{subtitle}</p>
-        </Reveal>
-        <div className="flex flex-wrap items-center gap-2">
-          {action}
-          {tracks.length > 0 && (
-            <button type="button" className={btn.secondary} onClick={() => player.playTracks(tracks, 0, label)}>
-              <Play size={15} fill="currentColor" /> Play all
-            </button>
-          )}
-        </div>
-      </div>
-      {items.length === 0 ? (
-        <p className="rounded-2xl bg-ink/[0.03] p-6 text-sm text-muted ring-1 ring-hairline">
-          Nothing in the library fits this direction yet. Add more tracks to the catalogue to fill it.
-        </p>
-      ) : (
-        // Re-keyed on the picks, so switching calmer/brighter re-plays the cascade.
-        <Stagger
-          key={items.map((i) => i.track.id).join()}
-          stagger={0.07}
-          className="no-scrollbar -mx-4 flex snap-x snap-mandatory gap-5 overflow-x-auto px-4 pb-4 pt-2 sm:-mx-6 sm:px-6"
-        >
-          {items.map((item, i) => (
-            <StaggerItem key={item.track.id} className="shrink-0 snap-start">
-              <TrackCard track={item.track} reason={item.reason} onPlay={() => player.playTracks(tracks, i, label)} />
-            </StaggerItem>
-          ))}
-        </Stagger>
-      )}
-    </section>
-  );
-}
-
-export function Recommendations({ profile, onAdjust, onRestart }: { profile: EmotionProfile; onAdjust: () => void; onRestart: () => void }) {
+/**
+ * Results of a check-in: fetches the picks (or computes them on-device if the
+ * API can't be reached) and lays them out as a listening room. The room's
+ * refine box and chips adjust the request; new feelings typed there are read
+ * by Sonora's own emotion model and blended into the reading.
+ */
+export function Recommendations({ profile: initial, onAdjust, onRestart }: { profile: EmotionProfile; onAdjust: () => void; onRestart: () => void }) {
   const { prefs } = useLibrary();
+  const [profile, setProfile] = useState(initial);
+  const [added, setAdded] = useState<Emotion | null>(null);
   const [shift, setShift] = useState<ShiftDirection | null>(null);
+  const [vocals, setVocals] = useState<VocalChoice | null>(null);
   const [groups, setGroups] = useState<Groups | null>(null);
   const [offline, setOffline] = useState(false);
-  // Snapshot listening context once per check-in, so the lists don't reshuffle
-  // while you're listening to them (each play updates history).
+  const [refining, setRefining] = useState(false);
+  const [note, setNote] = useState<{ text: string; tone: "ok" | "error" } | null>(null);
+  // Snapshot listening context once per check-in, so the list doesn't reshuffle
+  // while you're listening to it (each play updates history).
   const [context] = useState(() => {
     const { favourites, history } = library.getState();
     return { favouriteIds: favourites.slice(0, 200), recentIds: history.slice(0, 50).map((h) => h.trackId) };
@@ -87,10 +53,10 @@ export function Recommendations({ profile, onAdjust, onRestart }: { profile: Emo
     () => ({
       profile,
       shift: shift ?? undefined,
-      preferences: { vocals: prefs.vocals, genres: prefs.genres },
+      preferences: { vocals: vocals ?? prefs.vocals, genres: prefs.genres },
       ...context,
     }),
-    [profile, shift, prefs.vocals, prefs.genres, context],
+    [profile, shift, vocals, prefs.vocals, prefs.genres, context],
   );
 
   const localFallback = useCallback(() => {
@@ -129,86 +95,82 @@ export function Recommendations({ profile, onAdjust, onRestart }: { profile: Emo
     };
   }, [request, localFallback]);
 
-  const info = EMOTION_INFO[profile.primaryEmotion];
   const direction = groups?.shiftDirection ?? shift ?? "calmer";
 
+  const roomGroups = useMemo<RoomGroup[]>(() => {
+    if (!groups) return [];
+    const seen = new Set<string>();
+    const unique = (items: Item[]) => items.filter((i) => (seen.has(i.track.id) ? false : (seen.add(i.track.id), true)));
+    return [
+      { title: "Meets your mood", items: unique(groups.meet) },
+      { title: direction === "calmer" ? "Then, a calmer room" : "Then, a little lift", items: unique(groups.shift) },
+      { title: "Something different", items: unique(groups.explore) },
+    ];
+  }, [groups, direction]);
+
+  const refine = async (text: string) => {
+    const plain = parseRefinement(text);
+    if (plain) {
+      if (plain.shift) setShift(plain.shift);
+      if (plain.vocals) setVocals(plain.vocals);
+      setNote({ text: `Got it: ${describeRefinement(plain)}.`, tone: "ok" });
+      return;
+    }
+    // Not a plain request, so read it as a feeling with Sonora's own model.
+    setRefining(true);
+    setNote({ text: "Reading that…", tone: "ok" });
+    try {
+      const a = await analyzeFeeling(text);
+      setProfile((p) => blendProfile(p, a, 0.4));
+      setAdded(a.primaryEmotion);
+      setNote({
+        text: a.supportSuggested
+          ? "That sounds heavy. If you need someone to talk to, findahelpline.com lists free, confidential helplines."
+          : `Added “${EMOTION_INFO[a.primaryEmotion].short}” to the mix.`,
+        tone: "ok",
+      });
+    } catch (err) {
+      setNote({ text: err instanceof AnalysisError ? err.message : "Couldn't read that. Try one of the chips instead.", tone: "error" });
+    } finally {
+      setRefining(false);
+    }
+  };
+
+  const chips: Chip[] = [
+    { id: "calmer", label: "Calmer", active: shift === "calmer", onToggle: () => setShift((s) => (s === "calmer" ? null : "calmer")) },
+    { id: "brighter", label: "Brighter", active: shift === "brighter", onToggle: () => setShift((s) => (s === "brighter" ? null : "brighter")) },
+    { id: "instrumental", label: "No vocals", active: vocals === "instrumental", onToggle: () => setVocals((v) => (v === "instrumental" ? null : "instrumental")) },
+    { id: "vocal", label: "With vocals", active: vocals === "vocal", onToggle: () => setVocals((v) => (v === "vocal" ? null : "vocal")) },
+  ];
+  if (added) {
+    chips.push({
+      id: "undo",
+      label: `Remove “${EMOTION_INFO[added].short}” ×`,
+      active: false,
+      onToggle: () => {
+        setProfile(initial);
+        setAdded(null);
+        setNote(null);
+      },
+    });
+  }
+
+  const notices: string[] = [];
+  if (groups?.preferenceRelaxed) notices.push(`There aren't enough ${vocals ?? prefs.vocals} tracks yet, so everything is included.`);
+  if (offline) notices.push("Working offline: this playlist was put together on this device.");
+
   return (
-    <div className="mx-auto w-full max-w-[1400px]">
-      <div className="mb-12 flex flex-wrap items-center justify-between gap-4 rounded-[1.75rem] bg-surface p-4 ring-1 ring-hairline sm:p-5">
-        <div className="flex items-center gap-4">
-          <MoodOrb mood={profile.primaryEmotion} className="h-11 w-11" />
-          <div>
-            <p className="text-sm text-muted">Listening for</p>
-            <p className="font-semibold">
-              {info.label} · {Math.round(profile.intensity * 100)}%
-              {profile.secondaryEmotions.length > 0 && (
-                <span className="font-normal text-muted"> with {profile.secondaryEmotions.map((s) => EMOTION_INFO[s].short).join(" & ")}</span>
-              )}
-            </p>
-          </div>
-        </div>
-        <div className="flex gap-1">
-          <button type="button" onClick={onAdjust} className={btn.ghost}>
-            <SlidersHorizontal size={15} /> Adjust
-          </button>
-          <button type="button" onClick={onRestart} className={btn.ghost}>
-            <RotateCcw size={15} /> New check-in
-          </button>
-        </div>
-      </div>
-
-      {groups?.preferenceRelaxed && (
-        <p className="mb-8 text-sm text-faint">
-          Your library doesn&rsquo;t have enough {prefs.vocals} tracks yet, so we&rsquo;ve included everything.
-        </p>
-      )}
-      {offline && <p className="mb-8 text-sm text-faint">Working offline: recommendations were calculated on this device.</p>}
-
-      {!groups ? (
-        <div className="space-y-14" aria-busy="true" aria-label="Loading recommendations">
-          {[0, 1].map((k) => (
-            <div key={k}>
-              <div className="skeleton h-9 w-72 rounded-xl" />
-              <div className="mt-6 flex gap-5 overflow-hidden">
-                {Array.from({ length: 5 }, (_, i) => (
-                  <div key={i} className="skeleton aspect-square w-[11.5rem] shrink-0 rounded-2xl sm:w-[12.5rem]" />
-                ))}
-              </div>
-            </div>
-          ))}
-        </div>
-      ) : (
-        <>
-          <Rail
-            title="Meet your mood"
-            subtitle={`Music that sits with feeling ${info.short}, at the strength you feel it.`}
-            items={groups.meet}
-            label="Meet your mood"
-          />
-          <Rail
-            title="Shift your atmosphere"
-            subtitle={direction === "calmer" ? "A slightly calmer room. A direction to try, not a fix." : "A little more light and lift, if you want it."}
-            items={groups.shift}
-            label="Shift your atmosphere"
-            action={
-              <div role="radiogroup" aria-label="Shift direction" className="flex rounded-full bg-ink/[0.04] p-1 ring-1 ring-hairline">
-                {(["calmer", "brighter"] as const).map((d) => (
-                  <button
-                    key={d}
-                    role="radio"
-                    aria-checked={direction === d}
-                    onClick={() => setShift(d)}
-                    className={cn("rounded-full px-3.5 py-1.5 text-sm capitalize ring-0 transition", chipState(direction === d), "ring-0")}
-                  >
-                    {d}
-                  </button>
-                ))}
-              </div>
-            }
-          />
-          <Rail title="Explore something different" subtitle="Related, but a different texture: for when you want variety." items={groups.explore} label="Explore" />
-        </>
-      )}
-    </div>
+    <ListeningRoom
+      profile={profile}
+      groups={roomGroups}
+      loading={!groups}
+      chips={chips}
+      onRefine={refine}
+      refining={refining}
+      note={note}
+      notices={notices}
+      onAdjust={onAdjust}
+      onRestart={onRestart}
+    />
   );
 }

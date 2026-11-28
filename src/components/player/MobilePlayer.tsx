@@ -158,6 +158,7 @@ export function MobilePlayer() {
       <div
         role="region"
         aria-label="Music player"
+        data-player-bar=""
         className="glass fixed inset-x-2 z-50 flex h-[56px] items-center gap-3 rounded-2xl px-2 ring-1 ring-ink/10 md:hidden"
         style={{ bottom: "calc(var(--nav-h) + 8px)" }}
       >

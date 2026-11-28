@@ -53,6 +53,7 @@ export function PlayerBar() {
       <motion.div
         role="region"
         aria-label="Music player"
+        data-player-bar=""
         initial={{ y: 100 }}
         animate={{ y: 0 }}
         transition={{ type: "spring", stiffness: 300, damping: 34 }}

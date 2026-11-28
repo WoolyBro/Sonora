@@ -12,7 +12,7 @@ import { usePlayer, usePlayerTime } from "./PlayerProvider";
  * invisible native range input on top provides keyboard + screen-reader
  * support.
  */
-export function WaveSeek({ peaks, compact = false, className = "" }: { peaks: number[] | null; compact?: boolean; className?: string }) {
+export function WaveSeek({ peaks, compact = false, className = "", rest = "rgb(42 32 78 / 0.16)" }: { peaks: number[] | null; compact?: boolean; className?: string; rest?: string }) {
   const { seek, track } = usePlayer();
   const { currentTime, duration } = usePlayerTime();
   const total = duration ?? track?.duration ?? 0;
@@ -41,7 +41,7 @@ export function WaveSeek({ peaks, compact = false, className = "" }: { peaks: nu
                 width={1.8}
                 height={h}
                 rx={0.9}
-                fill={played ? "var(--atmo-ink)" : "rgb(42 32 78 / 0.16)"}
+                fill={played ? "var(--atmo-ink)" : rest}
               />
             );
           })}

@@ -11,14 +11,14 @@ import { usePlayer } from "./PlayerProvider";
 
 const BANDS = 16;
 
-type Frame = { bands: Float32Array; level: number; time: number; accent: string; deep: string };
+export type Frame = { bands: Float32Array; level: number; time: number; accent: string; deep: string };
 
 /**
  * Runs one animation loop that follows the current track's real spectrum
  * (pre-computed, see lib/audio/viz.ts) at the exact playhead. Values rise fast
  * and fall slowly like a VU meter, and settle to rest when paused.
  */
-function useSpectrum(draw: (f: Frame) => void, enabled: boolean) {
+export function useSpectrum(draw: (f: Frame) => void, enabled: boolean) {
   const player = usePlayer();
   const drawRef = useRef(draw);
   const live = useRef({ playing: false, getPlayhead: player.getPlayhead, accent: "#a89bff", deep: "#3b2f7a" });
