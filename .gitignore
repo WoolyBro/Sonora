@@ -44,3 +44,7 @@ next-env.d.ts
 # generated: onnxruntime-web runtime (copied by `npm install` postinstall)
 /public/ort/
 
+
+# Blender working files: rendered frames and auto-backups
+/blender/kitten-bushes/renders/
+*.blend1

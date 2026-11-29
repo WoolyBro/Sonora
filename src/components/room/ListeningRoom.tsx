@@ -16,7 +16,7 @@ import type { Track } from "@/lib/catalog";
 import { EMOTION_INFO } from "@/lib/emotion/taxonomy";
 import type { EmotionProfile } from "@/lib/emotion/types";
 
-import { GardenScene } from "./garden/GardenScene";
+import { RoomVideo } from "./RoomVideo";
 
 export const ROOM_LABEL = "Your check-in playlist";
 
@@ -240,7 +240,7 @@ function Stage({ profile, all }: { profile: EmotionProfile; all: RoomItem[] }) {
       )}
     >
       <div className={cn("relative overflow-hidden bg-black", isFull ? "min-h-0 flex-1" : "aspect-video")}>
-        <GardenScene mood={profile.primaryEmotion} className="absolute inset-0 h-full w-full" />
+        <RoomVideo className="absolute inset-0 h-full w-full" />
 
         {/* Stream-style overlays */}
         <div className="pointer-events-none absolute left-3 top-3 flex items-center gap-2 rounded-full bg-black/45 py-1 pl-1.5 pr-3 text-[12px] text-white/85 backdrop-blur-sm">
@@ -259,7 +259,7 @@ function Stage({ profile, all }: { profile: EmotionProfile; all: RoomItem[] }) {
           <button
             type="button"
             onClick={() => player.playTracks(tracks, 0, ROOM_LABEL)}
-            className="group absolute bottom-3 left-3 sm:bottom-4 sm:left-4"
+            className="group absolute left-1/2 top-3 -translate-x-1/2 sm:top-4"
             aria-label="Play your playlist"
           >
             <span className="flex items-center gap-3 rounded-full bg-black/50 p-1.5 text-[15px] font-semibold text-white backdrop-blur-sm transition group-hover:bg-black/65 sm:py-2 sm:pl-2 sm:pr-5">
